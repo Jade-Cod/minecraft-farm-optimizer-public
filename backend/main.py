@@ -22,7 +22,8 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from starlette.middleware.sessions import SessionMiddleware
 
-from jose import jwt, JWTError
+import jwt
+from jwt import PyJWTError as JWTError
 
 from deps import get_current_user, require_user, JWT_SECRET, JWT_ALGORITHM
 import auth as auth_module
@@ -699,10 +700,20 @@ def _ascii_header(s: str) -> str:
     return s.encode("ascii", "ignore").decode("ascii").strip()
 
 
+def _ntfy_server_ok(server: str) -> bool:
+    # Users pick the server, so the backend POSTs wherever they point it. https-only (with httpx's cert
+    # check and no redirect following) keeps it off the plain-http services on the docker network.
+    # ponytail: doesn't stop a public hostname with a real cert that resolves to a private IP; resolve
+    # and reject private ranges if that ever matters.
+    return server.startswith("https://") or server == os.environ.get("NTFY_SERVER")
+
+
 async def send_ntfy(cfg: dict, title: str, message: str):
     if not cfg.get("topic"):
         raise HTTPException(status_code=400, detail="No ntfy topic configured")
-    url = f"{cfg['server'].rstrip('/')}/{cfg['topic']}"
+    if not _ntfy_server_ok(cfg["server"]):
+        raise HTTPException(status_code=400, detail="ntfy server must be an https:// URL")
+    url =f"{cfg['server'].rstrip('/')}/{cfg['topic']}"
     headers = {
         "Title": _ascii_header(title),
         "Priority": "high",
@@ -729,6 +740,8 @@ def get_vote_config_route(user: dict = Depends(require_user)):
 
 @app.post("/api/vote-config")
 def set_vote_config_route(body: VoteConfigBody, user: dict = Depends(require_user)):
+    if body.server and body.server.strip() and not _ntfy_server_ok(body.server.strip()):
+        raise HTTPException(status_code=400, detail="ntfy server must be an https:// URL")
     conn = get_db()
     conn.execute("""
         INSERT INTO user_settings (user_id, ntfy_topic, ntfy_server, ntfy_enabled)
@@ -753,7 +766,8 @@ def set_vote_config_route(body: VoteConfigBody, user: dict = Depends(require_use
 
 
 @app.post("/api/vote-test-push")
-async def vote_test_push(user: dict = Depends(require_user)):
+@limiter.limit("5/minute")
+async def vote_test_push(request: Request, user: dict = Depends(require_user)):
     cfg = get_vote_config(user["id"])
     try:
         await send_ntfy(cfg, "MCLabs — Test Notification",
@@ -835,8 +849,8 @@ def apply_sheet(rows: list[list[str]]) -> int:
     return len(updates)
 
 
-# Note: behind Caddy all clients share one limiter identity (uvicorn runs
-# without --proxy-headers), so this bucket is site-wide. The 30s payload
+# Note: the site sits behind Cloudflare and Caddy doesn't trust its X-Forwarded-For, so the
+# limiter keys on the Cloudflare edge IP and this bucket is shared by everyone on that edge. The 30s payload
 # cache in status.py makes these requests ~free; the limit is abuse-bounding.
 @app.get("/api/status")
 @limiter.limit("120/minute")

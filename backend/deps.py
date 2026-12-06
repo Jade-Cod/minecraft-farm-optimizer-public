@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
-from jose import jwt, JWTError
+import jwt
+from jwt import PyJWTError as JWTError
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "")
 if not JWT_SECRET:
