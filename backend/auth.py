@@ -8,7 +8,7 @@ from typing import Optional
 from authlib.integrations.starlette_client import OAuth
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, JSONResponse
-from jose import jwt
+import jwt
 from starlette.config import Config as StarletteConfig
 
 from deps import JWT_SECRET, JWT_ALGORITHM, get_current_user
